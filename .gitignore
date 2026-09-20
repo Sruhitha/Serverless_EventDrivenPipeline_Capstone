@@ -225,6 +225,11 @@ experiments/results/
 load-tests/test_users.json
 experiments/conditions.json
 experiments/resource-data/
+r1/experiments/raw-data/
+r1/experiments/processed-data/
+r1/experiments/results/
+r1/experiments/resource-data/
+r1/load-tests/test_users.json
 
 # PyInstaller
 #  Usually these files are written by a python script from a template
