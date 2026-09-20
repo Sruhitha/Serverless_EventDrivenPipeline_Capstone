@@ -8,6 +8,8 @@ import platform
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -67,7 +69,21 @@ def mysql_snapshot(connection) -> dict[str, int | None]:
     }
 
 
-def monitor_resources(process: subprocess.Popen, output_path: Path, db_config: dict[str, str]) -> None:
+def pool_snapshot(host: str) -> dict[str, int | str | None]:
+    try:
+        with urllib.request.urlopen(f"{host}/internal/diagnostics/pool", timeout=2) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (OSError, urllib.error.URLError, json.JSONDecodeError):
+        return {
+            "pool_size": None,
+            "checked_in": None,
+            "checked_out": None,
+            "overflow": None,
+            "pool_status": None,
+        }
+
+
+def monitor_resources(process: subprocess.Popen, output_path: Path, db_config: dict[str, str], host: str) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     locust_process = psutil.Process(process.pid)
     connection = None
@@ -83,7 +99,8 @@ def monitor_resources(process: subprocess.Popen, output_path: Path, db_config: d
             "timestamp_utc", "elapsed_seconds", "machine_cpu_percent", "machine_memory_percent",
             "network_bytes_sent_delta", "network_bytes_recv_delta", "locust_process_rss_bytes",
             "mysql_threads_connected", "mysql_threads_running", "mysql_questions",
-            "mysql_com_commit", "mysql_com_rollback",
+            "mysql_com_commit", "mysql_com_rollback", "pool_size", "pool_checked_in",
+            "pool_checked_out", "pool_overflow", "pool_status",
         ]
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
@@ -106,14 +123,30 @@ def monitor_resources(process: subprocess.Popen, output_path: Path, db_config: d
                     row.update(mysql_snapshot(connection))
                 except pymysql.MySQLError:
                     connection = None
+            row.update({
+                "pool_size": pool_data["pool_size"],
+                "pool_checked_in": pool_data["checked_in"],
+                "pool_checked_out": pool_data["checked_out"],
+                "pool_overflow": pool_data["overflow"],
+                "pool_status": pool_data["pool_status"],
+            }) if (pool_data := pool_snapshot(host)) else None
             writer.writerow(row)
             stream.flush()
     if connection is not None:
         connection.close()
 
 
-def run_once(users: int, run_number: int, host: str, password: str, product_id: int | None) -> int:
-    label = f"O1_{users}users_run{run_number}"
+def run_once(
+    users: int,
+    run_number: int,
+    host: str,
+    password: str,
+    product_id: int | None,
+    duration_seconds: int,
+    prefix: str,
+    locustfile: Path,
+) -> int:
+    label = f"{prefix}_{users}users_run{run_number}"
     raw_prefix = RAW_DIR / label
     resource_path = RESOURCE_DIR / f"{label}.csv"
     metadata_path = RESULT_DIR / f"{label}.json"
@@ -126,13 +159,13 @@ def run_once(users: int, run_number: int, host: str, password: str, product_id: 
     subprocess.run(prepare_command, cwd=ROOT, check=True)
 
     locust_command = [
-        str(LOCUST), "-f", str(LOCUSTFILE), "--headless", "--users", str(users),
-        "--spawn-rate", str(users * SPAWN_RATE_MULTIPLIER), "--run-time", f"{DURATION_SECONDS}s",
+        str(LOCUST), "-f", str(locustfile), "--headless", "--users", str(users),
+        "--spawn-rate", str(users * SPAWN_RATE_MULTIPLIER), "--run-time", f"{duration_seconds}s",
         "--host", host, "--csv", str(raw_prefix), "--only-summary",
     ]
     started_at = datetime.now(timezone.utc)
     process = subprocess.Popen(locust_command, cwd=ROOT)
-    monitor_resources(process, resource_path, load_db_config())
+    monitor_resources(process, resource_path, load_db_config(), host.rstrip("/"))
     return_code = process.wait()
 
     metadata = {
@@ -141,14 +174,20 @@ def run_once(users: int, run_number: int, host: str, password: str, product_id: 
         "finished_at_utc": datetime.now(timezone.utc).isoformat(),
         "users": users,
         "run_number": run_number,
-        "duration_seconds": DURATION_SECONDS,
+        "duration_seconds": duration_seconds,
         "spawn_rate": users * SPAWN_RATE_MULTIPLIER,
         "host": host,
         "checkout_payload": {"payment_method": "cash"},
         "locust_return_code": return_code,
         "platform": platform.platform(),
         "python_version": platform.python_version(),
-        "source_hash": file_hash([LOCUSTFILE, PREPARE, ROOT / "backend" / "requirements.txt"]),
+        "source_hash": file_hash([
+            locustfile,
+            PREPARE,
+            ROOT / "backend" / "requirements.txt",
+            ROOT / "backend" / "src" / "app.py",
+            ROOT / "backend" / "src" / "database" / "__init__.py",
+        ]),
         "resource_file": str(resource_path.relative_to(ROOT)),
     }
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
@@ -162,13 +201,25 @@ def main() -> int:
     parser.add_argument("--host", default="http://127.0.0.1:8000")
     parser.add_argument("--password", default="BenchmarkOnly123!")
     parser.add_argument("--product-id", type=int)
+    parser.add_argument("--duration", type=int, default=DURATION_SECONDS)
+    parser.add_argument("--prefix", default="O1")
+    parser.add_argument("--locustfile", type=Path, default=LOCUSTFILE)
     args = parser.parse_args()
-    if args.runs < 1 or any(level < 1 for level in args.levels):
-        parser.error("levels and runs must be positive")
+    if args.runs < 1 or args.duration < 1 or any(level < 1 for level in args.levels):
+        parser.error("levels, runs, and duration must be positive")
 
     for users in args.levels:
         for run_number in range(1, args.runs + 1):
-            return_code = run_once(users, run_number, args.host, args.password, args.product_id)
+            return_code = run_once(
+                users,
+                run_number,
+                args.host,
+                args.password,
+                args.product_id,
+                args.duration,
+                args.prefix,
+                args.locustfile if args.locustfile.is_absolute() else ROOT / args.locustfile,
+            )
             if return_code != 0:
                 print(f"Stopping matrix after failed run: O1_{users}users_run{run_number}", file=sys.stderr)
                 return return_code

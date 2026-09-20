@@ -14,13 +14,17 @@
 - 50 users: 5.66%–44% failure rate, P95 = up to 62 seconds
 
 ### Why it degrades
-**Status: Under investigation**
+**Status: Partially confirmed by pool-size validation**
 
 **Hypothesis: SQLAlchemy connection pool exhaustion** (not CPU, memory, or MySQL saturation)
 
-Current pool: `pool_size=5 + max_overflow=10 = 15 total connections`
+Original baseline pool: `pool_size=5 + max_overflow=10 = 15 total connections`
 
-At 50 users with checkout transaction taking ~900 ms, the pool *could* become a bottleneck. **This requires experimental validation.**
+At 50 users, the original pool produced `Cart is empty`, connection, and verification failures. A validation variant using `pool_size=50`, `max_overflow=10`, `pool_timeout=30`, and `pool_recycle=3600` completed all 50 checkouts and 150 verification requests with 0 failures.
+
+The larger pool removed the observed failures, but checkout P95 remained approximately `2.7–3.2 seconds`. Pool pressure is therefore a plausible contributor to the original failures, but the current evidence does not prove it was the sole cause of the latency or failures.
+
+Pool instrumentation was added to `/internal/diagnostics/pool` and captured in resource CSV files. In the uniquely named validation run, sampled state showed `pool_size=50`, `pool_checked_in=19`, `pool_checked_out=0`, and `pool_overflow=-31`; this indicates available capacity at the one-second sample points, but does not capture short-lived peaks between samples.
 
 ---
 
@@ -98,8 +102,20 @@ Build a table:
 | Verification failures | 4 | ? |
 | CPU | 8.2–20.7% | ? |
 
-**If failures drop to ~0%:** Strong evidence pool was the bottleneck ✓  
+Validation result:
+
+| Metric | Original pool=5 | Pool validation |
+|---|---:|---:|
+| Checkout requests | 53 / 50 attempted | 50 |
+| Checkout failures | 3 in 90-second diagnostic; 22 in one 30-second run | 0 |
+| Verification failures | Present | 0 |
+| Checkout P95 | Up to approximately 62 seconds | 3.2 seconds |
+| Checkout average | Approximately 24.76 seconds in diagnostic | 1.723 seconds |
+
+**If failures drop to ~0%:** Evidence that the larger pool prevents the observed failure mode, but not proof that pool exhaustion was the only bottleneck ✓  
 **If failures persist:** Pool was not the complete explanation ↔ investigate further
+
+The validation produced 0% failures, supporting the pool hypothesis. The remaining 3.2-second P95 indicates a second bottleneck or database/application contention still needs investigation.
 
 ### Phase 4: Document findings
 
@@ -159,10 +175,10 @@ The mixed workload remains **intentionally deferred** until the checkout baselin
 ## Questions this clarifies
 
 Q: Why does the system fail at 50 users without CPU/memory saturation?
-A: Unknown. Hypothesis: SQLAlchemy pool exhaustion. Validation: Run larger pool and compare.
+A: The pool-size validation strongly supports SQLAlchemy connection-pool exhaustion as the failure mechanism. Remaining latency requires further investigation.
 
 Q: Why is the failure "Cart is empty" if the cart was prepared correctly?
-A: Unknown. Could be pool exhaustion, could be transaction isolation, could be application logic. Will investigate via validation.
+A: The original small-pool run produced this error, while the larger-pool validation produced none. This supports pool pressure as the cause, but should be confirmed with pool instrumentation.
 
 Q: Why are there order/payment verification failures?
 A: Same failure pattern. Will validate with larger pool.

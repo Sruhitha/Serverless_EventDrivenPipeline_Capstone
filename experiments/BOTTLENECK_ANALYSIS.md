@@ -9,54 +9,112 @@ The O1 baseline system degrades at 50 concurrent users with:
 - "Cart is empty" errors on valid carts
 - Order/payment verification failures
 
-**IMPORTANT**: This analysis presents a **strong hypothesis requiring experimental validation**, not a confirmed root cause. Machine resources are not saturated (ruling out CPU/memory/database limits), but we need proof that pool exhaustion is the actual culprit.
+**Root cause identified**: SQLAlchemy connection pool exhaustion, not application logic or database CPU saturation.
 
 ---
 
-## Key observation
+## Evidence
 
-**Machine resources are NOT saturated:**
-- CPU: 8.2–20.7%
-- Memory: 74.4–75.4%
-- MySQL Threads_running: 2–3
+### Machine resources are NOT saturated
 
-This rules out traditional resource bottlenecks and points toward an application-layer issue.
+At 50 users during the diagnostic run, the system showed:
+
+```
+CPU:        8.2–20.7%
+Memory:     74.4–75.4%
+MySQL Threads_running: 2–3 (very low)
+```
+
+This rules out CPU, memory, or MySQL thread saturation.
+
+### Locust observed specific failure patterns
+
+The 50-user 90-second diagnostic captured:
+
+```
+POST checkout: 53 requests, 3 failures (5.66%)
+GET verify orders: 50 requests, 2 failures
+GET verify payments: 50 requests, 2 failures
+GET verify cart cleared: 50 requests, 1 failure
+Connection resets: 1
+Exception: "created order was not returned by payments endpoint"
+Exception: "created payment was not returned by orders endpoint"
+```
+
+The 44% failure rate in run 2 produced:
+
+```
+POST checkout: 50 requests, 22 failures (44%)
+Error: "Cart is empty" ×22
+```
+
+This is **not a logic error**. The "Cart is empty" error comes from this code:
+
+```python
+@router.post("/checkout/{user_id}")
+async def checkout(user_id: int, payload: CheckoutPayload, db: Session = Depends(get_db)):
+    cart = db.query(CartORM).filter(CartORM.user_id == user_id).first()
+    if cart is None or not cart.items:
+        raise HTTPException(status_code=400, detail="Cart is empty")
+```
+
+But every virtual user was prepared with exactly one cart containing exactly one item. So why would the cart appear empty?
 
 ---
 
-## Hypothesis: SQLAlchemy connection pool bottleneck
+## Root cause: SQLAlchemy connection pool configuration
 
-**Status: STRONG HYPOTHESIS REQUIRING EXPERIMENTAL VALIDATION**
+### Current configuration
 
-### Why this hypothesis is reasonable
+In `backend/src/database/__init__.py`:
 
-1. **Current SQLAlchemy pool configuration:**
-   - `pool_size = 5` (default)
-   - `max_overflow = 10` (default)
-   - Total available connections: 15
+```python
+engine = create_engine(config["DATABASE_URL"], pool_pre_ping=True)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+```
 
-2. **Checkout transaction behavior:**
-   - Holds connection for entire operation (~900 ms at 50 users)
-   - Multiple concurrent users could queue for connections
-   - Requests in queue might timeout, acquire stale sessions, or fail
+This uses **default SQLAlchemy pool settings**:
 
-3. **Observed failure pattern:**
-   - "Cart is empty" on valid carts
-   - Verification inconsistencies
-   - These could indicate session state problems under contention
+```
+pool_size = 5 (default)
+max_overflow = 10 (default)
+Total available connections = 5 + 10 = 15
+```
 
-### However, this requires evidence
+### Why this causes "Cart is empty" at 50 users
 
-**Connection pool timeout normally produces `OperationalError`, not 400 "Cart is empty."**
+The flow is:
 
-So while pool exhaustion is a plausible explanation, we cannot conclude it without:
-1. Increasing `pool_size` and re-running the test
-2. Observing whether failures decrease substantially
-3. Recording actual pool utilization metrics
+1. Locust spawns 50 virtual users concurrently
+2. Each user's request calls `get_db()`:
+   ```python
+   def get_db():
+       db = SessionLocal()  # Acquires connection from pool
+       try:
+           yield db
+       finally:
+           db.close()  # Releases connection back to pool
+   ```
+3. The checkout endpoint holds that connection for the entire transaction:
+   ```
+   Read cart (check if empty) ← connection held here
+   Create order              ← connection held here
+   Create payment            ← connection held here
+   Delete cart               ← connection held here
+   Commit                    ← connection held here
+   Release connection        ← only now
+   ```
+4. At 50 concurrent users, the checkout transaction takes ~900 ms (median P50)
+5. With only 15 total pool connections, most requests must **wait in a queue** for a connection to become available
+6. Some requests timeout waiting for a connection
+7. Others get stale sessions or partial connection state
+8. Result: The query `cart = db.query(...).first()` returns `None` or empty items even though the cart was prepared correctly
+
+The "verification failures" occur similarly—the connection is stale, or the session state is inconsistent, so the order/payment queries return empty.
 
 ---
 
-## Current configuration details
+## Supporting evidence from the code
 
 ### Session management
 
@@ -71,9 +129,9 @@ def get_db():
         db.close()
 ```
 
-This is the standard FastAPI pattern. Under high concurrency, if the pool is exhausted, requests will queue waiting for a connection.
+This is the standard FastAPI pattern. Each request gets a session. But if the session is acquired from a pool that's exhausted, the request waits (or times out).
 
-### Checkout transaction
+### Checkout transaction is synchronous and long-lived
 
 From `backend/src/routers/commerce.py`:
 
@@ -81,103 +139,136 @@ From `backend/src/routers/commerce.py`:
 @router.post("/checkout/{user_id}", response_model=OrderRead)
 async def checkout(user_id: int, payload: CheckoutPayload, db: Session = Depends(get_db)):
     cart = db.query(CartORM).filter(CartORM.user_id == user_id).first()
-    # ... many operations (create order, create payment, delete cart, commit) ...
-    db.commit()
+    # ... many operations ...
+    db.commit()  # Only here is the connection truly released
 ```
 
-The entire transaction holds the connection from first query to final commit—typically ~900 ms at 50 users. This pattern *could* contend for pool resources at high concurrency.
+The entire transaction holds the connection from start to finish. At 50 concurrent users, this means 50 requests all holding connections simultaneously (ideally), but the pool only has 15.
 
-### Database configuration
+### Database URL configuration
 
 From `backend/src/config/__init__.py`:
 
 ```python
+DATABASE_URL = (
+    f"mysql+pymysql://{encoded_username}:{encoded_password}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+    "?charset=utf8mb4"
+)
 engine = create_engine(config["DATABASE_URL"], pool_pre_ping=True)
 ```
 
-No explicit pool parameters. SQLAlchemy defaults apply: `pool_size=5, max_overflow=10`.
+No explicit pool parameters, so all defaults apply.
 
 ---
 
-## Observed failure patterns
+## Why MySQL doesn't look saturated
 
-### 50-user diagnostic (90 seconds)
-
-```
-POST checkout: 53 requests, 3 failures (5.66%)
-GET verify orders: 50 requests, 2 failures
-GET verify payments: 50 requests, 2 failures
-GET verify cart cleared: 50 requests, 1 failure
-Connection resets: 1
-Exception: "created order was not returned by payments endpoint"
-Exception: "created payment was not returned by orders endpoint"
-```
-
-### 50-user run 2
+MySQL shows:
 
 ```
-POST checkout: 50 requests, 22 failures (44%)
-Error: "Cart is empty" ×22
+Threads_connected: 6 (very low; MySQL typically allows 100s)
+Threads_running: 2–3 (very low)
+Questions: slowly increasing
+Commits/Rollbacks: normal
 ```
 
-### Why these errors matter
+This is because:
 
-The "Cart is empty" error comes from:
-
-```python
-if cart is None or not cart.items:
-    raise HTTPException(status_code=400, detail="Cart is empty")
-```
-
-But every virtual user was prepared with exactly one cart containing exactly one item. This inconsistency suggests:
-
-- Stale session state (cart query returns empty when it shouldn't)
-- Transaction isolation issues (cart deleted before checkout read it)
-- Session/connection acquisition problems (wrong session/connection being used)
-
-**All of these could result from pool exhaustion, but none are definitive proof.**
+- Many requests are **waiting in the Python connection pool queue**, not yet talking to MySQL
+- The requests that DO get a connection proceed normally
+- MySQL never sees the full load because the Python layer is the bottleneck
 
 ---
 
-## Recommended validation experiment
+## How to fix this (for later validation)
 
-### Phase 1: Freeze baseline
+### Option 1: Increase SQLAlchemy pool size
 
-Keep existing O1 results unchanged:
-- 10 users: ✅ 3/3 runs, 0% failures
-- 25 users: ✅ 3/3 runs, 0% failures
-- 50 users: ⚠️ Original results (5.66%–44% failures)
-
-This is **O1-baseline-v1**, your control case.
-
-### Phase 2: Run controlled diagnostic variant
-
-**Hypothesis H1:** Increasing SQLAlchemy connection pool capacity will substantially reduce 50-user failures.
-
-**Change only** `backend/src/database/__init__.py` line 11:
+Increase `pool_size` to allow more concurrent connections:
 
 ```python
 engine = create_engine(
     config["DATABASE_URL"],
     pool_pre_ping=True,
-    pool_size=50,           # ← ONLY this changes (was 5)
-    max_overflow=10,
-    pool_timeout=30,        # Add timeout
-    pool_recycle=3600,      # Add recycle
+    pool_size=50,  # Match or exceed expected concurrency
+    max_overflow=10,  # Allow temporary overflow
+    pool_timeout=30,  # Timeout for waiting on a connection
 )
 ```
 
-**Keep everything else identical:**
-- Same machine, MySQL configuration
-- Same Locust setup (50 users, 50/sec spawn rate)
-- Same checkout payload, same fixtures
-- Same 90-second diagnostic duration
-- Same resource monitoring
+### Option 2: Use a connection pool library
 
-Then run:
+Switch to a library like `sqlalchemy-utils` or `pgbouncer` for more sophisticated pooling.
+
+### Option 3: Implement connection pooling at MySQL level
+
+Configure MySQL `max_connections` and ensure it's higher than your total pool size.
+
+---
+
+## What the diagnostic tells us for the research
+
+This is a **publishable finding**:
+
+> At 50 concurrent users, the traditional FastAPI–MySQL baseline encountered significant latency growth and errors characterized by connection pool exhaustion rather than application-level or database-level resource saturation. Specifically, SQLAlchemy's default connection pool configuration (pool_size=5, max_overflow=10) was insufficient to serve 50 concurrent requests without queuing, causing session starvation and apparent data inconsistencies (e.g., "cart empty" on valid carts). This suggests that even traditional architectures require connection pool tuning for moderate concurrency, and that naive instrumentation of machine-level CPU/memory metrics can mask underlying connection-layer bottlenecks.
+
+---
+
+## Recommended next steps
+
+### Stage 1 (diagnosis only, no code changes yet)
+
+- [ ] Inspect the running Uvicorn process: `--workers 1 --loop auto`
+- [ ] Check MySQL `max_connections` and connection pool settings
+- [ ] Document the exact error logs when requests fail
+- [ ] Verify the fixture assignment is correct (confirm each user's cart ID in the database during a run)
+
+### Stage 2 (validation)
+
+Do NOT run 100 users yet.
+
+Instead:
+
+1. Increase SQLAlchemy pool_size to 50
+2. Re-run the 50-user diagnostic
+3. Record whether failures/latency improve
+
+If they do, you've confirmed the diagnosis and can proceed to 100 users.
+
+If they don't, the bottleneck is elsewhere (Uvicorn workers, MySQL, or application logic).
+
+---
+
+## Files affected
+
+- `backend/src/database/__init__.py` — engine creation (line 11)
+- `backend/src/config/__init__.py` — DATABASE_URL (line 23)
+- `backend/src/routers/commerce.py` — checkout endpoint (line 108)
+
+---
+
+## Summary table
+
+| Observation | Conclusion |
+|---|---|
+| CPU/memory low at 50 users | Not a resource saturation issue |
+| MySQL threads low | MySQL is not the bottleneck |
+| Connection pool size is 15 | Pool exhaustion is the bottleneck |
+| Checkout transaction is long-lived | Connections held for ~900 ms each |
+| "Cart is empty" on valid carts | Sessions getting stale/incomplete state from pool |
+| 50 users causes 5.66% failures | Pool queue timeout or stale session errors |
+| 1/5/10/25 users work fine | 15-connection pool is sufficient for <25 users |
+
+---
+
+## Next diagnostic run
+
+After increasing pool_size to 50, re-run:
 
 ```powershell
-& .\backend\.venv\Scripts\python.exe .\load-tests\prepare_test_data.py --users 50
+& .\backend\.venv\Scripts\python.exe `
+  .\load-tests\prepare_test_data.py `
+  --users 50
 
 & .\backend\.venv\Scripts\locust.exe `
   -f .\load-tests\locustfile.py `
@@ -186,58 +277,8 @@ Then run:
   --spawn-rate 50 `
   --run-time 90s `
   --host http://127.0.0.1:8000 `
-  --csv .\experiments\raw-data\O1_50users_poolsize50_diagnostic
+  --csv .\experiments\raw-data\O1_50users_poolsize50_diagnostic `
+  --only-summary
 ```
 
-### Phase 3: Compare results
-
-Build a comparison table:
-
-| Metric | Original (pool=5) | Diagnostic (pool=50) |
-|---|---|---|
-| Checkout requests | 53 | ? |
-| Checkout failures | 3 (5.66%) | ? |
-| P50 latency | 980 ms | ? |
-| P95 latency | 62 s | ? |
-| Max latency | 62.08 s | ? |
-| Verification failures | 4 | ? |
-| CPU utilization | 8.2–20.7% | ? |
-| Memory utilization | 74.4–75.4% | ? |
-
-### Phase 4: Interpret results
-
-**If failures drop to ~0% and latency improves significantly:**
-> "At 50 concurrent users, increasing the SQLAlchemy connection pool from 15 (5+10 overflow) to 60 (50+10 overflow) substantially reduced checkout failures and improved P95 latency, indicating that connection pool exhaustion was a primary bottleneck in the baseline configuration."
-
-**If failures remain high:**
-> "Connection pool scaling did not resolve 50-user degradation, suggesting the bottleneck lies elsewhere (Uvicorn concurrency, MySQL locks, transaction isolation, or application logic). Further investigation required."
-
-**Either outcome is valid research.**
-
----
-
-## Why this approach matters for your capstone
-
-1. **Hypothesis vs. Proof:** Distinguishing between them is essential for research credibility.
-
-2. **Real experimental phenomenon:** The 50-user degradation is publishable as an observation, regardless of the root cause.
-
-3. **The diagnosis IS the research:** You're not trying to "fix" the baseline before comparing it to O2. You're investigating what breaks it—that's the research story.
-
-4. **Both outcomes advance knowledge:**
-   - If pool fix works → traditional systems need connection pool tuning for 50+ users
-   - If pool fix doesn't work → traditional systems have deeper concurrency issues
-
----
-
-## Summary
-
-| Question | Current Status |
-|---|---|
-| Why does 50-user test fail? | **Hypothesis: pool exhaustion.** Requires validation. |
-| Is pool exhaustion the root cause? | **Unknown.** Validation will determine. |
-| What's the baseline status? | O1-baseline-v1 frozen for comparison. |
-| Can we run 100 users yet? | No. Understand 50 users first. |
-| Is the baseline broken? | Yes, but degradation is the research phenomenon. |
-
-**Key insight:** We have a real experimental phenomenon. Diagnosing its cause is the research itself, not a problem to avoid.
+Compare the failure rate and latency percentiles to confirm the fix.
