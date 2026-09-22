@@ -4,7 +4,7 @@ import os
 import uuid
 from datetime import datetime, timezone
 
-import boto3
+import importlib
 import pymysql
 
 logger = logging.getLogger()
@@ -14,8 +14,12 @@ SECRET_NAME = os.getenv("DB_SECRET_NAME", "cloudorder/r2/mysql")
 QUEUE_URL = os.getenv("CHECKOUT_QUEUE_URL", "cloudorder-checkout-queue")
 
 
+def get_boto3():
+    return importlib.import_module("boto3")
+
+
 def get_db_secret():
-    client = boto3.client("secretsmanager")
+    client = get_boto3().client("secretsmanager")
     response = client.get_secret_value(SecretId=SECRET_NAME)
     return json.loads(response["SecretString"])
 
@@ -90,7 +94,7 @@ def publish_sqs_message(event_id, user_id, payment_method, cart_snapshot, create
         "created_at": created_at,
     }
 
-    client = boto3.client("sqs")
+    client = get_boto3().client("sqs")
     client.send_message(
         QueueUrl=QUEUE_URL,
         MessageBody=json.dumps(payload),
