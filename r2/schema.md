@@ -2,21 +2,17 @@
 
 R2 requires the R1 commerce tables in RDS MySQL plus an event-status table.
 
-Suggested `checkout_events` fields:
+The two deployed Lambda functions use this `checkout_events` table. The submit Lambda creates the row before publishing to SQS, and the worker updates it as processing advances.
 
 ```text
-event_id          primary key
-user_id           foreign key
-status            queued | processing | completed | failed
-request_received_at
-event_published_at
+event_id              primary key
+user_id               foreign key
+status                queued | processing | completed | failed
+payment_method
+created_at
 processing_started_at
 completed_at
-failed_at
 error_message
-idempotency_key   unique
-created_at
-updated_at
 ```
 
-The worker must use a unique event or idempotency key before creating order and payment rows. This protects against SQS redelivery.
+The worker must use `event_id` before creating order and payment rows. A completed event is ignored on SQS redelivery. The SQS message contains the immutable `cart_snapshot` used for order creation.

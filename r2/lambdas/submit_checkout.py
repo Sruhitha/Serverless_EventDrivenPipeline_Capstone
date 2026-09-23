@@ -124,6 +124,9 @@ def lambda_handler(event, context):
             cart_snapshot = get_cart_snapshot(db_conn, user_id)
             event_id, created_at = create_checkout_event(db_conn, user_id, payment_method, cart_snapshot)
             publish_sqs_message(event_id, user_id, payment_method, cart_snapshot, created_at)
+        except Exception:
+            db_conn.rollback()
+            raise
         finally:
             db_conn.close()
 

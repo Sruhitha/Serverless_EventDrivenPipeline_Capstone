@@ -15,18 +15,21 @@ This folder contains the R2 design and implementation boundary. AWS resources ar
 - `conditions.md`: R2 experimental rules and comparison requirements
 - `contracts/`: event and API payload contracts
 - `infrastructure/`: AWS resource plan and cost controls
-- `lambdas/`: submitter, worker, and status-function boundaries
+- `lambdas/`: checkout submitter and worker handlers; status is optional follow-up functionality
 - `load-tests/`: future R2-specific Locust workload notes
 
 ## Implementation order
 
 1. Create a budget and billing alerts.
-2. Provision small RDS MySQL, SQS, DLQ, IAM, API Gateway, and CloudWatch resources.
-3. Apply the equivalent schema plus `checkout_events`.
-4. Implement submit Lambda and verify `202 Accepted` plus SQS message.
-5. Implement worker Lambda with idempotency and transactional persistence.
-6. Implement status Lambda.
-7. Run one-user and five-user functional checks.
-8. Run comparable R2 workloads at 25 and 50 users.
+2. Create the VPC, two public subnets, two private subnets, and security groups.
+3. Create the RDS DB subnet group, RDS MySQL, and Secrets Manager secret.
+4. Create the SQS queue and DLQ.
+5. Create IAM roles and policies for the two Lambdas.
+6. Deploy the checkout Lambda and verify `202 Accepted` plus an SQS message.
+7. Deploy the worker Lambda in the private subnets.
+8. Configure the SQS event source mapping.
+9. Add API Gateway and CloudWatch dashboards/alarms.
+10. Run one-user and five-user functional checks.
+11. Run comparable R2 workloads at 25 and 50 users.
 
 Do not compare R2 API acceptance latency directly with R1 synchronous completion latency. Record both acceptance and end-to-end completion latency.

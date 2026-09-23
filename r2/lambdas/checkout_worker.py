@@ -52,24 +52,8 @@ def update_checkout_event(db_conn, event_id, status, error_message=None, process
     db_conn.commit()
 
 
-def get_cart_for_user(db_conn, user_id):
-    with db_conn.cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT ci.id, ci.product_id, ci.quantity, ci.price_at_time
-            FROM cart_items ci
-            JOIN carts c ON c.id = ci.cart_id
-            WHERE c.user_id = %s
-            ORDER BY ci.id ASC
-            """,
-            (user_id,),
-        )
-        items = cursor.fetchall()
-    return items
-
-
-def create_order_and_payment(db_conn, user_id, cart_items, payment_method):
-    total_amount = sum(float(item["quantity"]) * float(item["price_at_time"]) for item in cart_items)
+def create_order_and_payment(db_conn, user_id, cart_snapshot, payment_method):
+    total_amount = sum(float(item["quantity"]) * float(item["unit_price"]) for item in cart_snapshot)
 
     with db_conn.cursor() as cursor:
         cursor.execute(
@@ -78,13 +62,13 @@ def create_order_and_payment(db_conn, user_id, cart_items, payment_method):
         )
         order_id = cursor.lastrowid
 
-        for item in cart_items:
+        for item in cart_snapshot:
             cursor.execute(
                 """
                 INSERT INTO order_items (order_id, product_id, quantity, unit_price, created_at)
                 VALUES (%s, %s, %s, %s, NOW())
                 """,
-                (order_id, item["product_id"], item["quantity"], item["price_at_time"]),
+                (order_id, item["product_id"], item["quantity"], item["unit_price"]),
             )
 
         cursor.execute(
@@ -125,14 +109,28 @@ def process_event(db_conn, message):
         logger.info("Duplicate completed event ignored: %s", event_id)
         return {"status": "duplicate", "event_id": event_id}
 
+    cart_snapshot = message.get("cart_snapshot") or []
+    if not cart_snapshot:
+        raise ValueError(f"Cart snapshot is empty for event_id={event_id}")
+
     processing_started_at = datetime.now(timezone.utc).isoformat()
-    update_checkout_event(db_conn, event_id, "processing", processing_started_at=processing_started_at)
+    with db_conn.cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE checkout_events
+            SET status = %s, processing_started_at = %s
+            WHERE event_id = %s AND status = %s
+            """,
+            ("processing", processing_started_at, event_id, "queued"),
+        )
+        claimed = cursor.rowcount == 1
+    db_conn.commit()
 
-    cart_items = get_cart_for_user(db_conn, user_id)
-    if not cart_items:
-        raise ValueError(f"No cart items for user_id={user_id}")
+    if not claimed:
+        logger.info("Event already claimed or completed: %s", event_id)
+        return {"status": "duplicate", "event_id": event_id}
 
-    create_order_and_payment(db_conn, user_id, cart_items, payment_method)
+    create_order_and_payment(db_conn, user_id, cart_snapshot, payment_method)
     clear_cart(db_conn, user_id)
 
     completed_at = datetime.now(timezone.utc).isoformat()

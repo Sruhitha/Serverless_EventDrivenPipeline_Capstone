@@ -5,25 +5,18 @@
       {
         "Effect": "Allow",
         "Action": [
-          "logs:CreateLogGroup",
-          "logs:CreateLogStream",
-          "logs:PutLogEvents"
-        ],
-        "Resource": "arn:aws:logs:*:*:*"
-      },
-      {
-        "Effect": "Allow",
-        "Action": [
-          "secretsmanager:GetSecretValue"
-        ],
-        "Resource": "arn:aws:secretsmanager:*:*:secret:cloudorder/r2/mysql*"
-      },
-      {
-        "Effect": "Allow",
-        "Action": [
           "sqs:SendMessage"
         ],
         "Resource": "arn:aws:sqs:*:*:cloudorder-checkout-queue"
+      },
+      {
+        "Effect": "Allow",
+        "Action": [
+          "ec2:CreateNetworkInterface",
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DeleteNetworkInterface"
+        ],
+        "Resource": "*"
       }
     ]
   },
@@ -33,11 +26,9 @@
       {
         "Effect": "Allow",
         "Action": [
-          "logs:CreateLogGroup",
-          "logs:CreateLogStream",
-          "logs:PutLogEvents"
+          "secretsmanager:GetSecretValue"
         ],
-        "Resource": "arn:aws:logs:*:*:*"
+        "Resource": "arn:aws:secretsmanager:*:*:secret:cloudorder/r2/mysql*"
       },
       {
         "Effect": "Allow",
@@ -54,6 +45,15 @@
           "sqs:GetQueueAttributes"
         ],
         "Resource": "arn:aws:sqs:*:*:cloudorder-checkout-queue"
+      },
+      {
+        "Effect": "Allow",
+        "Action": [
+          "ec2:CreateNetworkInterface",
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DeleteNetworkInterface"
+        ],
+        "Resource": "*"
       }
     ]
   },
