@@ -2,26 +2,16 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "ReadDatabaseSecret",
+      "Sid": "WriteCheckoutEvent",
       "Effect": "Allow",
-      "Action": "secretsmanager:GetSecretValue",
-      "Resource": "arn:aws:secretsmanager:*:*:secret:cloudorder/r2/mysql*"
+      "Action": "dynamodb:PutItem",
+      "Resource": "arn:aws:dynamodb:*:*:table/cloudorder-r2"
     },
     {
       "Sid": "SendCheckoutMessage",
       "Effect": "Allow",
       "Action": "sqs:SendMessage",
       "Resource": "arn:aws:sqs:*:*:cloudorder-checkout-queue"
-    },
-    {
-      "Sid": "ManageVpcNetworkInterfaces",
-      "Effect": "Allow",
-      "Action": [
-        "ec2:CreateNetworkInterface",
-        "ec2:DescribeNetworkInterfaces",
-        "ec2:DeleteNetworkInterface"
-      ],
-      "Resource": "*"
     }
   ]
 }

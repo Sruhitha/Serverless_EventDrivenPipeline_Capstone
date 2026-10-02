@@ -23,13 +23,12 @@ Attach the managed policies:
 
 Then attach custom inline policies for:
 
-- Secrets Manager read on `cloudorder/r2/mysql`
+- DynamoDB access to `cloudorder-r2`
 - SQS send/receive/delete on the CloudOrder queue
-- VPC networking permissions (`ec2:CreateNetworkInterface`, `ec2:DescribeNetworkInterfaces`, `ec2:DeleteNetworkInterface`)
 
 ## Minimal role design
 
-- Checkout Lambda: logs + secret read + SQS send + VPC ENI permissions
-- Worker Lambda: logs + secret read + SQS receive/delete + VPC ENI permissions
+- Checkout Lambda: logs + DynamoDB PutItem + SQS send
+- Worker Lambda: logs + DynamoDB read/write/transaction + SQS receive/delete
 
 Do not attach `AdministratorAccess`.

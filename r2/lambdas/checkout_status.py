@@ -3,31 +3,12 @@ import logging
 import os
 
 import boto3
-import pymysql
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
-SECRET_NAME = os.getenv("DB_SECRET_NAME", "cloudorder/r2/mysql")
-
-
-def get_db_secret():
-    client = boto3.client("secretsmanager")
-    response = client.get_secret_value(SecretId=SECRET_NAME)
-    return json.loads(response["SecretString"])
-
-
-def get_db_connection():
-    secret = get_db_secret()
-    return pymysql.connect(
-        host=secret["host"],
-        user=secret["username"],
-        password=secret["password"],
-        database=secret["database"],
-        port=int(secret.get("port", 3306)),
-        cursorclass=pymysql.cursors.DictCursor,
-        autocommit=True,
-    )
+TABLE_NAME = os.getenv("DYNAMODB_TABLE_NAME", "cloudorder-r2")
+table = boto3.resource("dynamodb").Table(TABLE_NAME)
 
 
 def lambda_handler(event, context):
@@ -42,21 +23,8 @@ def lambda_handler(event, context):
                 "body": json.dumps({"error": "event_id is required"}),
             }
 
-        db_conn = get_db_connection()
-        try:
-            with db_conn.cursor() as cursor:
-                cursor.execute(
-                    """
-                    SELECT event_id, user_id, status, payment_method, created_at, processing_started_at, completed_at, error_message
-                    FROM checkout_events
-                    WHERE event_id = %s
-                    LIMIT 1
-                    """,
-                    (event_id,),
-                )
-                row = cursor.fetchone()
-        finally:
-            db_conn.close()
+        response = table.get_item(Key={"PK": f"EVENT#{event_id}", "SK": "META"})
+        row = response.get("Item")
 
         if row is None:
             return {

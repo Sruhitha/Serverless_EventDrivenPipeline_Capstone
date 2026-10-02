@@ -2,30 +2,25 @@
 
 ## Required resources
 
-- VPC: `cloudorder-r2-vpc`
-- Subnets:
-  - app subnet: `10.0.1.0/24`
-  - db subnet: `10.0.2.0/24`
-- Security groups:
-  - `cloudorder-lambda-sg`
-  - `cloudorder-rds-sg`
-- RDS MySQL instance: `cloudorder-r2-db`
-- Secrets Manager secret: `cloudorder/r2/mysql`
+- DynamoDB table: `cloudorder-r2`
 - SQS queue: `cloudorder-checkout-queue`
 - SQS DLQ: `cloudorder-checkout-dlq`
 - Lambda functions:
   - `cloudorder-submit-checkout`
   - `cloudorder-checkout-worker`
-  - `cloudorder-checkout-status`
 - API Gateway HTTP API: `cloudorder-r2-api`
 - CloudWatch log groups and metrics
 - Billing budget: `CloudOrder-R2-Budget`
 
-## Minimal network rule
+## DynamoDB table configuration
 
-- Allow MySQL port 3306 from the lambda security group to the RDS security group.
-- Do not allow public access to the database.
-- Avoid NAT Gateway unless a required service integration forces it.
+- Billing mode: `PAY_PER_REQUEST`
+- Partition key: `PK` (String)
+- Sort key: `SK` (String)
+- Point-in-time recovery: disabled initially to control cost
+- Deletion protection: disabled for the research lifecycle
+
+The two Lambdas do not require VPC attachment because they use DynamoDB and SQS. Do not create subnets, security groups, NAT Gateway, or VPC endpoints for the core path.
 
 ## Queue rule
 
@@ -47,9 +42,8 @@ Apply these tags to the resources:
 
 After the experiment, remove:
 
-- RDS instance and snapshots
-a- Lambda functions
+- DynamoDB table
+- Lambda functions
 - API Gateway
 - SQS queues
 - CloudWatch log groups if no longer needed
-- Unused security groups and VPC resources

@@ -3,83 +3,46 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 
-import importlib
-import pymysql
+import boto3
+from botocore.exceptions import ClientError
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
-SECRET_NAME = os.getenv("DB_SECRET_NAME", "cloudorder/r2/mysql")
 QUEUE_URL = os.getenv("CHECKOUT_QUEUE_URL", "cloudorder-checkout-queue")
+TABLE_NAME = os.getenv("DYNAMODB_TABLE_NAME", "cloudorder-r2")
+ddb = boto3.resource("dynamodb")
+table = ddb.Table(TABLE_NAME)
 
 
-def get_boto3():
-    return importlib.import_module("boto3")
-
-
-def get_db_secret():
-    client = get_boto3().client("secretsmanager")
-    response = client.get_secret_value(SecretId=SECRET_NAME)
-    return json.loads(response["SecretString"])
-
-
-def get_db_connection():
-    secret = get_db_secret()
-    return pymysql.connect(
-        host=secret["host"],
-        user=secret["username"],
-        password=secret["password"],
-        database=secret["database"],
-        port=int(secret.get("port", 3306)),
-        cursorclass=pymysql.cursors.DictCursor,
-        autocommit=False,
-    )
-
-
-def get_cart_snapshot(db_conn, user_id):
-    with db_conn.cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT ci.product_id, ci.quantity, ci.price_at_time
-            FROM cart_items ci
-            JOIN carts c ON c.id = ci.cart_id
-            WHERE c.user_id = %s
-            ORDER BY ci.id ASC
-            """,
-            (user_id,),
-        )
-        rows = cursor.fetchall()
-
-    if not rows:
-        raise ValueError("Cart is empty")
-
-    return [
+def create_checkout_event(event_id, user_id, payment_method, cart_snapshot, created_at):
+    stored_snapshot = [
         {
-            "product_id": row["product_id"],
-            "quantity": row["quantity"],
-            "unit_price": float(row["price_at_time"]),
+            **item,
+            "unit_price": Decimal(str(item["unit_price"])),
         }
-        for row in rows
+        for item in cart_snapshot
     ]
+    item = {
+        "PK": f"EVENT#{event_id}",
+        "SK": "META",
+        "entity_type": "checkout_event",
+        "event_id": event_id,
+        "user_id": user_id,
+        "status": "queued",
+        "payment_method": payment_method,
+        "cart_snapshot": stored_snapshot,
+        "created_at": created_at,
+    }
 
-
-def create_checkout_event(db_conn, user_id, payment_method, cart_snapshot):
-    event_id = str(uuid.uuid4())
-    created_at = datetime.now(timezone.utc).isoformat()
-
-    with db_conn.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO checkout_events
-            (event_id, user_id, status, payment_method, created_at, processing_started_at, completed_at, error_message)
-            VALUES (%s, %s, %s, %s, %s, NULL, NULL, NULL)
-            """,
-            (event_id, user_id, "queued", payment_method, created_at),
-        )
-    db_conn.commit()
-
-    return event_id, created_at
+    try:
+        table.put_item(Item=item, ConditionExpression="attribute_not_exists(PK)")
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            raise ValueError("event_id already exists") from exc
+        raise
 
 
 def publish_sqs_message(event_id, user_id, payment_method, cart_snapshot, created_at):
@@ -94,12 +57,38 @@ def publish_sqs_message(event_id, user_id, payment_method, cart_snapshot, create
         "created_at": created_at,
     }
 
-    client = get_boto3().client("sqs")
-    client.send_message(
+    boto3.client("sqs").send_message(
         QueueUrl=QUEUE_URL,
         MessageBody=json.dumps(payload),
     )
-    return payload
+
+
+def parse_cart_snapshot(payload):
+    cart_snapshot = payload.get("cart_snapshot") or []
+    if not cart_snapshot:
+        raise ValueError("cart_snapshot must contain at least one item")
+
+    normalized = []
+    for item in cart_snapshot:
+        product_id = item.get("product_id")
+        quantity = item.get("quantity")
+        unit_price = item.get("unit_price")
+        if product_id is None or not isinstance(quantity, int) or quantity <= 0 or unit_price is None:
+            raise ValueError("Each cart item requires product_id, positive integer quantity, and unit_price")
+        normalized.append({
+            "product_id": product_id,
+            "quantity": quantity,
+            "unit_price": float(unit_price),
+        })
+    return normalized
+
+
+def create_event_and_publish(user_id, payment_method, cart_snapshot):
+    event_id = str(uuid.uuid4())
+    created_at = datetime.now(timezone.utc).isoformat()
+    create_checkout_event(event_id, user_id, payment_method, cart_snapshot, created_at)
+    publish_sqs_message(event_id, user_id, payment_method, cart_snapshot, created_at)
+    return event_id
 
 
 def lambda_handler(event, context):
@@ -119,16 +108,8 @@ def lambda_handler(event, context):
                 "body": json.dumps({"error": "user_id is required"}),
             }
 
-        db_conn = get_db_connection()
-        try:
-            cart_snapshot = get_cart_snapshot(db_conn, user_id)
-            event_id, created_at = create_checkout_event(db_conn, user_id, payment_method, cart_snapshot)
-            publish_sqs_message(event_id, user_id, payment_method, cart_snapshot, created_at)
-        except Exception:
-            db_conn.rollback()
-            raise
-        finally:
-            db_conn.close()
+        cart_snapshot = parse_cart_snapshot(payload)
+        event_id = create_event_and_publish(user_id, payment_method, cart_snapshot)
 
         return {
             "statusCode": 202,

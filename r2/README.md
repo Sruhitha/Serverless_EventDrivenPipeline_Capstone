@@ -4,7 +4,7 @@ R2 is the next architecture after the completed R1 traditional baseline.
 
 ```text
 Locust -> API Gateway -> Submit Checkout Lambda -> SQS
-                                             -> Checkout Worker Lambda -> RDS MySQL
+                                             -> Checkout Worker Lambda -> DynamoDB
                          Status Lambda <- checkout_events
 ```
 
@@ -21,15 +21,14 @@ This folder contains the R2 design and implementation boundary. AWS resources ar
 ## Implementation order
 
 1. Create a budget and billing alerts.
-2. Create the VPC, two public subnets, two private subnets, and security groups.
-3. Create the RDS DB subnet group, RDS MySQL, and Secrets Manager secret.
-4. Create the SQS queue and DLQ.
-5. Create IAM roles and policies for the two Lambdas.
-6. Deploy the checkout Lambda and verify `202 Accepted` plus an SQS message.
-7. Deploy the worker Lambda in the private subnets.
-8. Configure the SQS event source mapping.
-9. Add API Gateway and CloudWatch dashboards/alarms.
-10. Run one-user and five-user functional checks.
-11. Run comparable R2 workloads at 25 and 50 users.
+2. Create the DynamoDB on-demand table `cloudorder-r2`.
+3. Create the SQS queue and DLQ.
+4. Create IAM roles and policies for the two Lambdas.
+5. Deploy the checkout Lambda and verify `202 Accepted` plus an SQS message.
+6. Deploy the worker Lambda without VPC attachment.
+7. Configure the SQS event source mapping.
+8. Add API Gateway and CloudWatch dashboards/alarms.
+9. Run one-user and five-user functional checks.
+10. Run comparable R2 workloads at 25 and 50 users.
 
 Do not compare R2 API acceptance latency directly with R1 synchronous completion latency. Record both acceptance and end-to-end completion latency.

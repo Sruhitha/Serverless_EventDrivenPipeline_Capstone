@@ -5,9 +5,9 @@
       {
         "Effect": "Allow",
         "Action": [
-          "secretsmanager:GetSecretValue"
+          "dynamodb:PutItem"
         ],
-        "Resource": "arn:aws:secretsmanager:*:*:secret:cloudorder/r2/mysql*"
+        "Resource": "arn:aws:dynamodb:*:*:table/cloudorder-r2"
       },
       {
         "Effect": "Allow",
@@ -15,15 +15,6 @@
           "sqs:SendMessage"
         ],
         "Resource": "arn:aws:sqs:*:*:cloudorder-checkout-queue"
-      },
-      {
-        "Effect": "Allow",
-        "Action": [
-          "ec2:CreateNetworkInterface",
-          "ec2:DescribeNetworkInterfaces",
-          "ec2:DeleteNetworkInterface"
-        ],
-        "Resource": "*"
       }
     ]
   },
@@ -33,18 +24,12 @@
       {
         "Effect": "Allow",
         "Action": [
-          "secretsmanager:GetSecretValue"
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:UpdateItem",
+          "dynamodb:TransactWriteItems"
         ],
-        "Resource": "arn:aws:secretsmanager:*:*:secret:cloudorder/r2/mysql*"
-      },
-      {
-        "Effect": "Allow",
-        "Action": [
-          "ec2:CreateNetworkInterface",
-          "ec2:DescribeNetworkInterfaces",
-          "ec2:DeleteNetworkInterface"
-        ],
-        "Resource": "*"
+        "Resource": "arn:aws:dynamodb:*:*:table/cloudorder-r2"
       }
     ]
   },
@@ -54,18 +39,9 @@
       {
         "Effect": "Allow",
         "Action": [
-          "secretsmanager:GetSecretValue"
+          "dynamodb:GetItem"
         ],
-        "Resource": "arn:aws:secretsmanager:*:*:secret:cloudorder/r2/mysql*"
-      },
-      {
-        "Effect": "Allow",
-        "Action": [
-          "ec2:CreateNetworkInterface",
-          "ec2:DescribeNetworkInterfaces",
-          "ec2:DeleteNetworkInterface"
-        ],
-        "Resource": "*"
+        "Resource": "arn:aws:dynamodb:*:*:table/cloudorder-r2"
       }
     ]
   }

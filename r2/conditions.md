@@ -3,7 +3,7 @@
 ## Architecture
 
 ```text
-API Gateway -> Submit Lambda -> SQS -> Checkout Worker Lambda -> RDS MySQL
+API Gateway -> Submit Lambda -> SQS -> Checkout Worker Lambda -> DynamoDB
 ```
 
 ## Comparable workloads
@@ -36,7 +36,7 @@ Also capture:
 - Throughput and failures
 - SQS queue depth and message age
 - Lambda duration, errors, throttles, and cold starts where available
-- RDS connections and database errors
+- DynamoDB throttles, errors, consumed capacity, and request latency
 - AWS cost estimate
 
 ## Correctness requirements
@@ -45,4 +45,4 @@ Every event must have an `event_id`. The worker must be idempotent so SQS retrie
 
 ## Fairness limitation
 
-R1 used local MySQL and R2 is planned for AWS RDS MySQL. This deployment difference must be reported as an experimental condition. A stronger comparison uses equivalent RDS database conditions for both architectures, but the existing R1 local results must remain unchanged.
+R1 used local MySQL while R2 uses DynamoDB. The database technology is therefore an experimental condition and performance differences must not be attributed solely to the event-driven architecture.
