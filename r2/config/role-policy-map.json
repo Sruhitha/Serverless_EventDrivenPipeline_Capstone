@@ -1,0 +1,17 @@
+{
+  "cloudorder-submit-lambda-role": {
+    "trust_policy": "submit_lambda_role.json",
+    "managed_policies": [
+      "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+    ],
+    "inline_policy": "submit_lambda_policy.json"
+  },
+  "cloudorder-worker-lambda-role": {
+    "trust_policy": "worker_lambda_role.json",
+    "managed_policies": [
+      "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
+      "arn:aws:iam::aws:policy/service-role/AWSLambdaSQSQueueExecutionRole"
+    ],
+    "inline_policy": "worker_lambda_policy.json"
+  }
+}

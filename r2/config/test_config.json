@@ -1,0 +1,14 @@
+{
+  "checkout_path": "/checkout",
+  "status_path_template": "",
+  "payment_method": "cash",
+  "poll_interval_seconds": 2,
+  "completion_timeout_seconds": 60,
+  "cart_snapshot": [
+    {
+      "product_id": "1",
+      "quantity": 1,
+      "unit_price": 1299.99
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "TableName": "cloudorder-r2",
+  "AttributeDefinitions": [
+    {
+      "AttributeName": "PK",
+      "AttributeType": "S"
+    },
+    {
+      "AttributeName": "SK",
+      "AttributeType": "S"
+    }
+  ],
+  "KeySchema": [
+    {
+      "AttributeName": "PK",
+      "KeyType": "HASH"
+    },
+    {
+      "AttributeName": "SK",
+      "KeyType": "RANGE"
+    }
+  ],
+  "BillingMode": "PAY_PER_REQUEST",
+  "Tags": [
+    {
+      "Key": "Project",
+      "Value": "CloudOrder"
+    },
+    {
+      "Key": "Environment",
+      "Value": "Research"
+    },
+    {
+      "Key": "Architecture",
+      "Value": "Serverless"
+    },
+    {
+      "Key": "Experiment",
+      "Value": "R2"
+    }
+  ]
+}
