@@ -11,7 +11,7 @@ from botocore.exceptions import ClientError
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
-QUEUE_URL = os.getenv("CHECKOUT_QUEUE_URL", "cloudorder-checkout-queue")
+QUEUE_URL = os.getenv("CHECKOUT_QUEUE_URL")
 TABLE_NAME = os.getenv("DYNAMODB_TABLE_NAME", "cloudorder-r2")
 ddb = boto3.resource("dynamodb")
 table = ddb.Table(TABLE_NAME)
@@ -46,8 +46,8 @@ def create_checkout_event(event_id, user_id, payment_method, cart_snapshot, crea
 
 
 def publish_sqs_message(event_id, user_id, payment_method, cart_snapshot, created_at):
-    if not QUEUE_URL or QUEUE_URL == "cloudorder-checkout-queue":
-        raise ValueError("CHECKOUT_QUEUE_URL must be configured")
+    if not QUEUE_URL:
+        raise ValueError("CHECKOUT_QUEUE_URL must be configured with the cloudorder-r2-queue URL")
 
     payload = {
         "event_id": event_id,
@@ -73,10 +73,10 @@ def parse_cart_snapshot(payload):
         product_id = item.get("product_id")
         quantity = item.get("quantity")
         unit_price = item.get("unit_price")
-        if product_id is None or not isinstance(quantity, int) or quantity <= 0 or unit_price is None:
+        if product_id is None or str(product_id) == "" or type(quantity) is not int or quantity <= 0 or unit_price is None:
             raise ValueError("Each cart item requires product_id, positive integer quantity, and unit_price")
         normalized.append({
-            "product_id": product_id,
+            "product_id": str(product_id),
             "quantity": quantity,
             "unit_price": float(unit_price),
         })
@@ -102,12 +102,13 @@ def lambda_handler(event, context):
         user_id = payload.get("user_id")
         payment_method = payload.get("payment_method", "cash")
 
-        if user_id is None:
+        if user_id is None or str(user_id) == "":
             return {
                 "statusCode": 400,
                 "body": json.dumps({"error": "user_id is required"}),
             }
 
+        user_id = str(user_id)
         cart_snapshot = parse_cart_snapshot(payload)
         event_id = create_event_and_publish(user_id, payment_method, cart_snapshot)
 

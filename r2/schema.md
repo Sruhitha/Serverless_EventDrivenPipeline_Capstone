@@ -6,6 +6,7 @@ Table keys:
 
 - Partition key: `PK` (String)
 - Sort key: `SK` (String)
+- `user_id` and `product_id` are stored as strings so numeric and UUID-style identifiers are both supported.
 
 Item layout:
 

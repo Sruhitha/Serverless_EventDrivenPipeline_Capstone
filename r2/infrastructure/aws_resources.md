@@ -3,8 +3,8 @@
 ## Required resources
 
 - DynamoDB table: `cloudorder-r2`
-- SQS queue: `cloudorder-checkout-queue`
-- SQS DLQ: `cloudorder-checkout-dlq`
+- SQS queue: `cloudorder-r2-queue`
+- SQS DLQ: `cloudorder-r2-dlq`
 - Lambda functions:
   - `cloudorder-submit-checkout`
   - `cloudorder-checkout-worker`

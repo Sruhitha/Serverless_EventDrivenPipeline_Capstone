@@ -11,7 +11,7 @@
       "Sid": "SendCheckoutMessage",
       "Effect": "Allow",
       "Action": "sqs:SendMessage",
-      "Resource": "arn:aws:sqs:*:*:cloudorder-checkout-queue"
+      "Resource": "arn:aws:sqs:*:*:cloudorder-r2-queue"
     }
   ]
 }

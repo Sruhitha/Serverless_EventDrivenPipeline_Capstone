@@ -3,7 +3,7 @@
 Planned resources, in the user's requested build order:
 
 1. DynamoDB on-demand table `cloudorder-r2`
-2. SQS queue `cloudorder-checkout-queue` and DLQ
+2. SQS queue `cloudorder-r2-queue` and DLQ `cloudorder-r2-dlq`
 3. IAM roles and policies
 4. Checkout Lambda `cloudorder-submit-checkout`
 5. Worker Lambda `cloudorder-checkout-worker`

@@ -28,17 +28,22 @@ def update_checkout_event(event_id, status, error_message=None, processing_start
     if completed_at is not None:
         values[":completed_at"] = completed_at
         expression += ", completed_at = :completed_at"
-    table.update_item(
-        Key={"PK": f"EVENT#{event_id}", "SK": "META"},
-        UpdateExpression=expression,
-        ExpressionAttributeNames=names,
-        ExpressionAttributeValues=values,
-    )
+    update_request = {
+        "Key": {"PK": f"EVENT#{event_id}", "SK": "META"},
+        "UpdateExpression": expression,
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
+    }
+    if status == "failed":
+        update_request["ConditionExpression"] = "#status <> :completed"
+        update_request["ExpressionAttributeValues"][":completed"] = "completed"
+
+    table.update_item(**update_request)
 
 
 def process_event(message):
     event_id = message["event_id"]
-    user_id = message["user_id"]
+    user_id = str(message["user_id"])
     payment_method = message.get("payment_method", "cash")
     cart_snapshot = message.get("cart_snapshot") or []
     if not cart_snapshot:
@@ -71,7 +76,7 @@ def process_event(message):
                     "SK": {"S": "META"},
                     "entity_type": {"S": "order"},
                     "order_id": {"S": order_id},
-                    "user_id": {"N": str(user_id)},
+                    "user_id": {"S": user_id},
                     "total_amount": {"N": str(total_amount)},
                     "status": {"S": "paid"},
                     "created_at": {"S": created_at},
@@ -109,7 +114,7 @@ def process_event(message):
                 "Key": {"PK": {"S": f"EVENT#{event_id}"}, "SK": {"S": "META"}},
                 "UpdateExpression": "SET #status = :completed, completed_at = :completed_at, order_id = :order_id",
                 "ExpressionAttributeNames": {"#status": "status"},
-                "ExpressionAttributeValues": {":completed": {"S": "completed"}, ":completed_at": {"S": created_at}, ":order_id": {"S": order_id}},
+                "ExpressionAttributeValues": {":completed": {"S": "completed"}, ":completed_at": {"S": created_at}, ":order_id": {"S": order_id}, ":processing": {"S": "processing"}},
                 "ConditionExpression": "#status = :processing",
             }
         },
@@ -119,7 +124,7 @@ def process_event(message):
             "PK": {"S": f"ORDER#{order_id}"},
             "SK": {"S": f"ITEM#{index + 1}"},
             "entity_type": {"S": "order_item"},
-            "product_id": {"N": str(item["product_id"])},
+            "product_id": {"S": str(item["product_id"])},
             "quantity": {"N": str(item["quantity"])},
             "unit_price": {"N": str(Decimal(str(item["unit_price"])))},
         }}})
@@ -134,6 +139,7 @@ def lambda_handler(event, context):
         if not records:
             return {"statusCode": 200, "body": json.dumps({"message": "No records"})}
 
+        batch_item_failures = []
         for record in records:
             body = record.get("body")
             message = json.loads(body) if isinstance(body, str) else body
@@ -142,10 +148,14 @@ def lambda_handler(event, context):
             except Exception as exc:
                 logger.exception("Checkout worker failed for event %s", message.get("event_id"))
                 if message.get("event_id"):
-                    update_checkout_event(message["event_id"], "failed", error_message=str(exc))
-                raise
+                    try:
+                        update_checkout_event(message["event_id"], "failed", error_message=str(exc))
+                    except ClientError as update_exc:
+                        if update_exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                            raise
+                batch_item_failures.append({"itemIdentifier": record["messageId"]})
 
-        return {"statusCode": 200, "body": json.dumps({"message": "Checkout events processed"})}
+        return {"batchItemFailures": batch_item_failures}
     except Exception as exc:  # pragma: no cover - runtime safeguard
         logger.exception("checkout_worker failed")
         raise
